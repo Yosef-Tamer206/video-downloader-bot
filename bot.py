@@ -32,6 +32,7 @@ def download(url, tmp, audio=False):
 
 def handle(msg):
     chat = msg["chat"]["id"]; uid = msg["from"]["id"]
+    print("MSG from uid=%s username=%s" % (uid, msg["from"].get("username")), flush=True)
     if OWNER and uid != OWNER:
         return send(chat, "البوت خاص.")
     text = msg.get("text", "")
@@ -70,6 +71,10 @@ def serve():
 
 def main():
     threading.Thread(target=serve, daemon=True).start()
+    try:
+        print("BOT_STARTED username=@%s" % tg("getMe").get("result", {}).get("username"), flush=True)
+    except Exception as e:
+        print("getMe failed", e, flush=True)
     offset = None; seen = set()
     while True:
         try:
