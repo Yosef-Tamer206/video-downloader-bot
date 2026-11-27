@@ -2,8 +2,14 @@ import os, re, time, glob, shutil, tempfile, threading, requests
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import yt_dlp
 
-TOKEN = os.environ["BOT_TOKEN"]
-OWNER = int(os.environ.get("OWNER_ID", "0"))  # 0 = open until set
+DDIR = os.environ.get("JOELOAD_DIR", "")
+def _rd(name):
+    try:
+        return open(os.path.join(DDIR, name)).read().strip()
+    except Exception:
+        return ""
+TOKEN = os.environ.get("BOT_TOKEN") or _rd("token")
+OWNER = int(os.environ.get("OWNER_ID") or _rd("owner") or 0)  # 0 = first /start claims the bot
 API = f"https://api.telegram.org/bot{TOKEN}"
 LIMIT = 49 * 1024 * 1024
 URL_RE = re.compile(r"https?://\S+")
@@ -31,9 +37,18 @@ def download(url, tmp, audio=False):
     return files[0] if files else None
 
 def handle(msg):
+    global OWNER
     chat = msg["chat"]["id"]; uid = msg["from"]["id"]
+    if not OWNER and msg.get("text", "").startswith("/start"):
+        OWNER = uid
+        if DDIR:
+            try: open(os.path.join(DDIR, "owner"), "w").write(str(uid))
+            except Exception: pass
+        print("OWNER claimed uid=%s" % uid, flush=True)
     print("MSG from uid=%s username=%s" % (uid, msg["from"].get("username")), flush=True)
-    if OWNER and uid != OWNER:
+    if not OWNER:
+        return send(chat, "ابعت /start الأول.")
+    if uid != OWNER:
         return send(chat, "البوت خاص.")
     text = msg.get("text", "")
     if text.startswith("/start") or text.startswith("/help"):
@@ -70,7 +85,8 @@ def serve():
     HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), H).serve_forever()
 
 def main():
-    threading.Thread(target=serve, daemon=True).start()
+    if os.environ.get("PORT"):
+        threading.Thread(target=serve, daemon=True).start()
     try:
         print("BOT_STARTED username=@%s" % tg("getMe").get("result", {}).get("username"), flush=True)
     except Exception as e:
