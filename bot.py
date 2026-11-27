@@ -13,6 +13,23 @@ OWNER = int(os.environ.get("OWNER_ID") or _rd("owner") or 0)  # 0 = first /start
 API = f"https://api.telegram.org/bot{TOKEN}"
 LIMIT = 49 * 1024 * 1024
 URL_RE = re.compile(r"https?://\S+")
+PUBLIC_LIMIT = int(os.environ.get("PUBLIC_LIMIT_PER_HOUR", "5"))  # downloads per hour for non-owner users
+_hits = {}
+_hits_lock = threading.Lock()
+_slots = threading.Semaphore(int(os.environ.get("MAX_PARALLEL", "2")))
+
+def allowed(uid):
+    """Owner is unlimited. Everyone else gets PUBLIC_LIMIT downloads per rolling hour."""
+    if uid == OWNER:
+        return True
+    now = time.time()
+    with _hits_lock:
+        h = [t for t in _hits.get(uid, []) if now - t < 3600]
+        if len(h) >= PUBLIC_LIMIT:
+            _hits[uid] = h
+            return False
+        h.append(now); _hits[uid] = h
+    return True
 
 def tg(method, **kw):
     return requests.post(f"{API}/{method}", data=kw, timeout=60).json()
@@ -46,21 +63,20 @@ def handle(msg):
             except Exception: pass
         print("OWNER claimed uid=%s" % uid, flush=True)
     print("MSG from uid=%s username=%s" % (uid, msg["from"].get("username")), flush=True)
-    if not OWNER:
-        return send(chat, "ابعت /start الأول.")
-    if uid != OWNER:
-        return send(chat, "البوت خاص.")
     text = msg.get("text", "")
     if text.startswith("/start") or text.startswith("/help"):
-        return send(chat, f"أهلا! ابعتلي لينك فيديو من يوتيوب، تيك توك، انستجرام، فيسبوك، تويتر وغيرهم وأنزله لك.\nلتحميل صوت بس ابعت: mp3 ثم اللينك.\nالحد الأقصى 50MB.\nرقمك: {uid}")
+        return send(chat, f"أهلا! ابعتلي لينك فيديو من يوتيوب، تيك توك، انستجرام، فيسبوك، تويتر وغيرهم وأنزله لك.\nلتحميل صوت بس ابعت: mp3 ثم اللينك.\nالحد الأقصى 50MB، و{PUBLIC_LIMIT} تحميلات في الساعة.")
     m = URL_RE.search(text)
     if not m:
         return send(chat, "ابعتلي لينك فيديو.")
+    if not allowed(uid):
+        return send(chat, "وصلت للحد: %d تحميلات في الساعة. جرب بعد شوية." % PUBLIC_LIMIT)
     audio = text.lower().startswith(("mp3", "audio", "صوت"))
     send(chat, "جاري التحميل...")
     tmp = tempfile.mkdtemp()
     try:
-        f = download(m.group(0), tmp, audio)
+        with _slots:
+            f = download(m.group(0), tmp, audio)
         if not f:
             return send(chat, "ملقتش فيديو في اللينك ده.")
         if os.path.getsize(f) > LIMIT:
