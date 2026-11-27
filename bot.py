@@ -1,0 +1,90 @@
+import os, re, time, glob, shutil, tempfile, threading, requests
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import yt_dlp
+
+TOKEN = os.environ["BOT_TOKEN"]
+OWNER = int(os.environ.get("OWNER_ID", "0"))  # 0 = open until set
+API = f"https://api.telegram.org/bot{TOKEN}"
+LIMIT = 49 * 1024 * 1024
+URL_RE = re.compile(r"https?://\S+")
+
+def tg(method, **kw):
+    return requests.post(f"{API}/{method}", data=kw, timeout=60).json()
+
+def send(chat, text):
+    tg("sendMessage", chat_id=chat, text=text)
+
+def download(url, tmp, audio=False):
+    opts = {
+        "outtmpl": os.path.join(tmp, "%(title).60B.%(ext)s"),
+        "noplaylist": True, "quiet": True, "no_warnings": True,
+        "format": "bestaudio[ext=m4a][filesize<49M]/bestaudio[ext=m4a]/bestaudio" if audio else
+                  "best[filesize<49M][ext=mp4]/best[filesize_approx<49M][ext=mp4]/worst[ext=mp4]/best[height<=480]/worst",
+        "max_filesize": LIMIT, "socket_timeout": 30,
+    }
+    cf = os.environ.get("COOKIES_FILE")
+    if cf and os.path.exists(cf):
+        opts["cookiefile"] = cf
+    with yt_dlp.YoutubeDL(opts) as y:
+        y.extract_info(url, download=True)
+    files = glob.glob(os.path.join(tmp, "*"))
+    return files[0] if files else None
+
+def handle(msg):
+    chat = msg["chat"]["id"]; uid = msg["from"]["id"]
+    if OWNER and uid != OWNER:
+        return send(chat, "البوت خاص.")
+    text = msg.get("text", "")
+    if text.startswith("/start") or text.startswith("/help"):
+        return send(chat, f"أهلا! ابعتلي لينك فيديو من يوتيوب، تيك توك، انستجرام، فيسبوك، تويتر وغيرهم وأنزله لك.\nلتحميل صوت بس ابعت: mp3 ثم اللينك.\nالحد الأقصى 50MB.\nرقمك: {uid}")
+    m = URL_RE.search(text)
+    if not m:
+        return send(chat, "ابعتلي لينك فيديو.")
+    audio = text.lower().startswith(("mp3", "audio", "صوت"))
+    send(chat, "جاري التحميل...")
+    tmp = tempfile.mkdtemp()
+    try:
+        f = download(m.group(0), tmp, audio)
+        if not f:
+            return send(chat, "ملقتش فيديو في اللينك ده.")
+        if os.path.getsize(f) > LIMIT:
+            return send(chat, "الملف أكبر من 50MB، تليجرام مش بيسمح. جرب فيديو أقصر.")
+        method, field = ("sendAudio", "audio") if audio else ("sendVideo", "video")
+        with open(f, "rb") as fh:
+            r = requests.post(f"{API}/{method}", data={"chat_id": chat, "supports_streaming": "true"},
+                              files={field: fh}, timeout=300).json()
+        if not r.get("ok"):
+            send(chat, "فشل الرفع: " + str(r.get("description"))[:150])
+    except Exception as e:
+        send(chat, "معرفتش أحمل اللينك ده (" + str(e)[:150] + "). ممكن الموقع حاظر السيرفر أو الفيديو خاص.")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a): pass
+
+def serve():
+    HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), H).serve_forever()
+
+def main():
+    threading.Thread(target=serve, daemon=True).start()
+    offset = None; seen = set()
+    while True:
+        try:
+            r = requests.get(f"{API}/getUpdates", params={"timeout": 30, "offset": offset}, timeout=45)
+            j = r.json()
+            if not j.get("ok"):
+                time.sleep(5 if r.status_code == 409 else 3); continue
+            for u in j["result"]:
+                offset = u["update_id"] + 1
+                if u["update_id"] in seen: continue
+                seen.add(u["update_id"])
+                if "message" in u:
+                    threading.Thread(target=handle, args=(u["message"],), daemon=True).start()
+        except Exception:
+            time.sleep(3)
+
+if __name__ == "__main__":
+    main()
